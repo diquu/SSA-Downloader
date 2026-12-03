@@ -28,12 +28,38 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    fatal::install_panic_hook();
+    let mut failures = Vec::new();
+    for renderer in [eframe::Renderer::Wgpu, eframe::Renderer::Glow] {
+        match run(renderer) {
+            Ok(()) => return Ok(()),
+            Err(e) => failures.push(format!("{renderer}: {e}")),
+        }
+    }
+    //ver el log completo (acordarme de sacarlo despues)
+    fatal::report(&format!(
+        "SSA Downloader could not open its window.\n\n{}\n\nIf this is a virtual machine, enable 3D acceleration or update the graphics driver.",
+        failures.join("\n")
+    ));
+    std::process::exit(1);
+}
+
+fn run(renderer: eframe::Renderer) -> eframe::Result<()> {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1240.0, 820.0])
             .with_min_inner_size([900.0, 600.0])
             .with_title("SSA Downloader")
             .with_icon(icon()),
+        renderer,
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            supported_backends: eframe::wgpu::Backends::DX12
+                | eframe::wgpu::Backends::VULKAN
+                | eframe::wgpu::Backends::METAL
+                | eframe::wgpu::Backends::GL,
+            power_preference: eframe::wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        },
         ..Default::default()
     };
     eframe::run_native(
@@ -44,6 +70,59 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(ui::App::new(&cc.egui_ctx)))
         }),
     )
+}
+
+mod fatal {
+    pub fn install_panic_hook() {
+        let default = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            report(&format!("SSA Downloader crashed.\n\n{info}"));
+            default(info);
+        }));
+    }
+
+    pub fn report(message: &str) {
+        let log = log_path();
+        if let Some(dir) = log.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .and_then(|mut f| {
+                use std::io::Write;
+                writeln!(f, "[{stamp}] {message}\n")
+            });
+        eprintln!("{message}");
+        show(&format!("{message}\n\nLog: {}", log.display()));
+    }
+
+    fn log_path() -> std::path::PathBuf {
+        std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("SSA-Downloader")
+            .join("error.log")
+    }
+
+    #[cfg(windows)]
+    fn show(message: &str) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let text = wide(message);
+        let title = wide("SSA Downloader");
+        unsafe {
+            MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn show(_message: &str) {}
 }
 
 fn icon() -> egui::IconData {
